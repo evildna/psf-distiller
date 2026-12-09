@@ -1,5 +1,5 @@
 /*
- * PSF_Distiller_2P.java  --  experimental PSF distiller for (thick) two-photon bead Z-stacks
+ * PSF_Distiller_2P.java  --  PSF distiller for bead Z-stacks: two-photon, confocal, widefield, custom FWHM
  *
  * ImageJ 1.x / Fiji plugin. Works on the active image (open Leica .lif/.lof/.xlef or
  * Nikon .nd2 with the Bio-Formats importer as a hyperstack; calibration is taken from it).
@@ -27,7 +27,7 @@
  *                             FWHM = 2 sqrt(ln2) w
  *
  * Install: copy PSF_Distiller_2P.jar (or this .java -> Plugins > Compile and Run) into
- * Fiji.app/plugins, restart. Menu: Plugins > PSF Tools > PSF Distiller 2P.
+ * Fiji.app/plugins, restart. Menu: Plugins > PSF Tools > PSF Distiller.
  * Macro-recordable (all dialog keys are unique single words).
  *
  * Source kept Java-8 compatible.
@@ -70,7 +70,7 @@ import java.util.regex.Pattern;
 
 public class PSF_Distiller_2P implements PlugIn {
 
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.3.0";
     private static final int M = 2;                 // interpolation margin (voxels)
     private static final double SIG2FWHM = 2.0 * Math.sqrt(2.0 * Math.log(2.0));
 
@@ -80,7 +80,9 @@ public class PSF_Distiller_2P implements PlugIn {
         public int frame = 1;              // 1-based
         public double pxNm = 100;          // lateral voxel size (nm)
         public double pzNm = 300;          // axial step (nm)
-        public int mode = 0;               // 0 = two-photon, 1 = confocal one-photon
+        public int mode = 0;               // 0 = two-photon, 1 = confocal one-photon, 2 = widefield, 3 = custom (user FWHM)
+        public double customXYnm = 250;    // custom mode: expected lateral FWHM (nm)
+        public double customZnm = 700;     // custom mode: expected axial FWHM (nm)
         public double lambdaNm = 920;      // excitation wavelength (nm)
         public double emissionNm = 0;      // confocal: emission wavelength (nm); 0 = 1.1 x excitation
         public double pinholeAU = 1.0;     // confocal: pinhole diameter in Airy units at the emission wavelength
@@ -150,9 +152,9 @@ public class PSF_Distiller_2P implements PlugIn {
     public void run(String arg) {
         ImagePlus imp = IJ.getImage();
         if (imp == null) return;
-        if (imp.getBitDepth() == 24) { IJ.error("PSF Distiller 2P", "RGB images are not supported."); return; }
+        if (imp.getBitDepth() == 24) { IJ.error("PSF Distiller", "RGB images are not supported."); return; }
         if (imp.getNSlices() < 5) {
-            IJ.error("PSF Distiller 2P", "Need a Z-stack (>= 5 slices). If Z and T are swapped,\n"
+            IJ.error("PSF Distiller", "Need a Z-stack (>= 5 slices). If Z and T are swapped,\n"
                     + "fix with Image > Properties or Image > Hyperstacks > Re-order Hyperstack.");
             return;
         }
@@ -175,7 +177,7 @@ public class PSF_Distiller_2P implements PlugIn {
         p.na = !Double.isNaN(meta[0]) ? meta[0] : Prefs.get("psfd2p.na", 1.0);
         p.nImm = !Double.isNaN(meta[1]) ? meta[1] : Prefs.get("psfd2p.n", 1.33);
 
-        GenericDialog gd = new GenericDialog("PSF Distiller 2P  v" + VERSION);
+        GenericDialog gd = new GenericDialog("PSF Distiller  v" + VERSION);
         gd.addMessage(imp.getTitle() + "   [" + imp.getWidth() + " x " + imp.getHeight() + " x "
                 + imp.getNSlices() + " z, " + imp.getNChannels() + " ch, " + imp.getNFrames() + " t]"
                 + (calibrated ? "" : "\nWARNING: image is not spatially calibrated - enter voxel size!")
@@ -184,10 +186,12 @@ public class PSF_Distiller_2P implements PlugIn {
         gd.addNumericField("Frame", 1, 0);
         gd.addNumericField("Pixel_size_xy (nm)", p.pxNm, 2);
         gd.addNumericField("Z_step (nm)", p.pzNm, 2);
-        gd.addChoice("Mode", new String[]{"Two-photon", "Confocal_1P"}, !Double.isNaN(meta[2]) ? "Confocal_1P" : Prefs.get("psfd2p.mode", "Two-photon"));
+        gd.addChoice("Mode", MODES, !Double.isNaN(meta[2]) ? "Confocal_1P" : Prefs.get("psfd2p.mode", "Two-photon"));
         gd.addNumericField("Excitation_wavelength (nm)", p.lambdaNm, 0);
-        gd.addNumericField("Emission_wavelength (nm, confocal)", Prefs.get("psfd2p.em", 0), 0);
+        gd.addNumericField("Emission_wavelength (nm, confocal/widefield)", Prefs.get("psfd2p.em", 0), 0);
         gd.addNumericField("Pinhole (AU at emission, confocal)", !Double.isNaN(meta[2]) ? meta[2] : Prefs.get("psfd2p.ph", 1.0), 3);
+        gd.addNumericField("Custom_FWHM_xy (nm, custom mode)", Prefs.get("psfd2p.cxy", 250), 0);
+        gd.addNumericField("Custom_FWHM_z (nm, custom mode)", Prefs.get("psfd2p.cz", 700), 0);
         gd.addNumericField("Objective_NA", p.na, 3);
         gd.addNumericField("Immersion_RI", p.nImm, 3);
         gd.addNumericField("Axial_scale (focal shift, depth only)", Prefs.get("psfd2p.ascale", 1.0), 3);
@@ -221,10 +225,12 @@ public class PSF_Distiller_2P implements PlugIn {
         p.frame = (int) gd.getNextNumber();
         p.pxNm = gd.getNextNumber();
         p.pzNm = gd.getNextNumber();
-        p.mode = gd.getNextChoice().equals("Confocal_1P") ? 1 : 0;
+        p.mode = modeIndex(gd.getNextChoice());
         p.lambdaNm = gd.getNextNumber();
         p.emissionNm = gd.getNextNumber();
         p.pinholeAU = gd.getNextNumber();
+        p.customXYnm = gd.getNextNumber();
+        p.customZnm = gd.getNextNumber();
         p.na = gd.getNextNumber();
         p.nImm = gd.getNextNumber();
         p.axialScale = gd.getNextNumber();
@@ -248,10 +254,10 @@ public class PSF_Distiller_2P implements PlugIn {
         p.rlIter = (int) gd.getNextNumber();
         p.overlay = gd.getNextBoolean();
         p.outDir = gd.getNextString();
-        if (gd.invalidNumber()) { IJ.error("PSF Distiller 2P", "Invalid number in dialog."); return false; }
+        if (gd.invalidNumber()) { IJ.error("PSF Distiller", "Invalid number in dialog."); return false; }
 
         Prefs.set("psfd2p.px", p.pxNm); Prefs.set("psfd2p.pz", p.pzNm);
-        Prefs.set("psfd2p.mode", p.mode == 1 ? "Confocal_1P" : "Two-photon"); Prefs.set("psfd2p.em", p.emissionNm); Prefs.set("psfd2p.ph", p.pinholeAU);
+        Prefs.set("psfd2p.mode", MODES[p.mode]); Prefs.set("psfd2p.cxy", p.customXYnm); Prefs.set("psfd2p.cz", p.customZnm); Prefs.set("psfd2p.em", p.emissionNm); Prefs.set("psfd2p.ph", p.pinholeAU);
         Prefs.set("psfd2p.lambda", p.lambdaNm); Prefs.set("psfd2p.na", p.na); Prefs.set("psfd2p.n", p.nImm);
         Prefs.set("psfd2p.ascale", p.axialScale); Prefs.set("psfd2p.bead", p.beadNm);
         Prefs.set("psfd2p.boxxy", p.boxXYum); Prefs.set("psfd2p.boxz", p.boxZum);
@@ -265,10 +271,23 @@ public class PSF_Distiller_2P implements PlugIn {
         return true;
     }
 
+    public static final String[] MODES = {"Two-photon", "Confocal_1P", "Widefield", "Custom"};
+    public static String modeName(int m) { return MODES[Math.max(0, Math.min(3, m))]; }
+    public static int modeIndex(String s) { for (int i = 0; i < MODES.length; i++) if (MODES[i].equals(s)) return i; return 0; }
+
+    /** Widefield (and detection-limited) theory: 0.51 lambda/NA lateral, 0.88 lambda/(n - sqrt(n^2-NA^2)) axial, at the emission wavelength. */
+    public static double[] widefieldFwhmNm(Params p) {
+        double em = p.emissionNm > 0 ? p.emissionNm : 1.1 * p.lambdaNm;
+        double ax = p.nImm - Math.sqrt(p.nImm * p.nImm - p.na * p.na);
+        return new double[]{0.51 * em / p.na, 0.88 * em / ax};
+    }
+
     // ------------------------------------------------------------------ public API
     /** Theoretical FWHM {lateral, axial} (nm) for the selected mode. */
     public static double[] theoryFwhmNm(Params p) {
         if (p.mode == 0) return theoryFwhmNm(p.lambdaNm, p.na, p.nImm);
+        if (p.mode == 2) return widefieldFwhmNm(p);
+        if (p.mode == 3) return new double[]{p.customXYnm, p.customZnm};
         double[][] b = confocalLimitsNm(p);
         double t = Math.max(0, Math.min(1, (p.pinholeAU - 0.25) / 0.75));   // linear in AU between 0.25 and 1 AU
         return new double[]{b[0][0] + t * (b[1][0] - b[0][0]), b[0][1] + t * (b[1][1] - b[0][1])};
@@ -283,6 +302,8 @@ public class PSF_Distiller_2P implements PlugIn {
     }
 
     public static String theoryName(Params p) {
+        if (p.mode == 2) return "widefield theory (0.51 lambda/NA)";
+        if (p.mode == 3) return "user-specified FWHM";
         return p.mode == 0 ? "2p theory (Zipfel 2003)" : String.format(Locale.US, "confocal theory, %.2f AU (Zeiss)", p.pinholeAU);
     }
 
@@ -297,24 +318,26 @@ public class PSF_Distiller_2P implements PlugIn {
 
     /** Runs the distiller on one channel (p.channel >= 1) or all channels (p.channel == 0). */
     public static Result distill(ImagePlus imp, Params p) {
-        if (p.na >= p.nImm) { IJ.error("PSF Distiller 2P", "NA must be smaller than the immersion RI."); return null; }
-        if (p.pxNm <= 0 || p.pzNm <= 0) { IJ.error("PSF Distiller 2P", "Voxel size must be > 0."); return null; }
+        if (p.na >= p.nImm) { IJ.error("PSF Distiller", "NA must be smaller than the immersion RI."); return null; }
+        if (p.pxNm <= 0 || p.pzNm <= 0) { IJ.error("PSF Distiller", "Voxel size must be > 0."); return null; }
         int nc = imp.getNChannels();
         p.frame = Math.max(1, Math.min(p.frame, imp.getNFrames()));
         int c0 = p.channel <= 0 ? 1 : Math.min(p.channel, nc), c1 = p.channel <= 0 ? nc : c0;
         Result r = new Result();
         r.theoryNm = theoryFwhmNm(p);
         r.theoryLabel = theoryName(p);
-        IJ.log("\\n=== PSF Distiller 2P v" + VERSION + " : " + imp.getTitle() + " ===");
+        IJ.log("\\n=== PSF Distiller v" + VERSION + " : " + imp.getTitle() + " ===");
         IJ.log(String.format(Locale.US, "Voxel %.1f x %.1f x %.1f nm | lambda %.0f nm | NA %.3f | n %.3f | bead %.0f nm",
                 p.pxNm, p.pxNm, p.pzNm, p.lambdaNm, p.na, p.nImm, p.beadNm));
         IJ.log(String.format(Locale.US, "Mode: %s | theoretical FWHM: lateral %.0f nm, axial %.0f nm",
-                p.mode == 0 ? "two-photon" : "confocal 1P", r.theoryNm[0], r.theoryNm[1]));
+                modeName(p.mode), r.theoryNm[0], r.theoryNm[1]));
         if (p.mode == 1) {
             double[][] b = confocalLimitsNm(p);
             IJ.log(String.format(Locale.US, "  confocal limits: point pinhole %.0f / %.0f nm, wide pinhole (>=1 AU) %.0f / %.0f nm (lateral / axial); emission %.0f nm, pinhole %.2f AU",
                     b[0][0], b[0][1], b[1][0], b[1][1], p.emissionNm > 0 ? p.emissionNm : 1.1 * p.lambdaNm, p.pinholeAU));
         }
+        if (p.mode == 2) IJ.log("NOTE: widefield PSFs have out-of-focus haze and axial side lobes; FWHMs come from Gaussian fits to the central profile (core width). Use small beads, a wide Box_z_half and consider deconvolution-grade stacks (dz <= FWHM_z/3).");
+        if (p.mode == 3 && (p.customXYnm <= 0 || p.customZnm <= 0)) { IJ.error("PSF Distiller", "Custom FWHM values must be > 0."); return null; }
         samplingWarnings(p, r);
         for (int c = c0; c <= c1; c++) distillChannel(imp, p, c, r);
         r.beadTable = beadTable(r, p);
@@ -1081,7 +1104,8 @@ public class PSF_Distiller_2P implements PlugIn {
         for (int v : r.rejectCounts.values()) tot += v;
         if (nb != null && tot > 0 && nb > 0.5 * tot)
             IJ.log("HINT: >50% rejected as 'neighbour'. If beads are sparse, the PSF has side lobes/tails beyond the merge radius:\n"
-                    + "      increase Merge_radius (e.g. 2.5-3) or Neighbour_fraction (e.g. 0.2).");
+                    + "      increase Merge_radius (e.g. 2.5-3) or Neighbour_fraction (e.g. 0.2).\n"
+                    + "      If the 'ok' count already matches the beads you expect, ignore this: in widefield data, noise peaks in the out-of-focus haze are also counted as neighbours.");
         for (String w : r.warnings) IJ.log("WARNING: " + w);
     }
 
@@ -1109,11 +1133,11 @@ public class PSF_Distiller_2P implements PlugIn {
 
     private static String paramText(ImagePlus imp, Params p, double[] th) {
         return String.format(Locale.US,
-                "PSF Distiller 2P v%s%nsource=%s%nframe=%d%nvoxel_nm=%.3f,%.3f,%.3f%nmode=%s emission_nm=%.1f pinhole_AU=%.3f%nlambda_nm=%.1f NA=%.3f n=%.3f axial_scale=%.3f%n"
+                "PSF Distiller v%s%nsource=%s%nframe=%d%nvoxel_nm=%.3f,%.3f,%.3f%nmode=%s emission_nm=%.1f pinhole_AU=%.3f%nlambda_nm=%.1f NA=%.3f n=%.3f axial_scale=%.3f%n"
                         + "bead_nm=%.1f box_um=%.2f,%.2f smooth_px=%.2f k=%.2f merge=%.2f neigh=%.3f sat=%.0f mad=%.2f max_bright_pct=%.0f%n"
                         + "depth_bin_um=%.2f min_beads=%d slice1_surface=%b surface_um=%.2f averaging=%s symmetrize=%b rl_iter=%d%n"
                         + "theory_fwhm_nm=%.1f,%.1f",
-                VERSION, imp.getTitle(), p.frame, p.pxNm, p.pxNm, p.pzNm, p.mode == 0 ? "two-photon" : "confocal_1P", p.emissionNm, p.pinholeAU, p.lambdaNm, p.na, p.nImm, p.axialScale,
+                VERSION, imp.getTitle(), p.frame, p.pxNm, p.pxNm, p.pzNm, modeName(p.mode), p.emissionNm, p.pinholeAU, p.lambdaNm, p.na, p.nImm, p.axialScale,
                 p.beadNm, p.boxXYum, p.boxZum, p.smoothPx, p.kSigma, p.nmsFactor, p.neighFrac, p.satValue, p.madK, p.maxBrightPct,
                 p.binUm, p.minBeads, p.sliceOneIsSurface, p.surfaceUm, p.median ? "median" : "mean", p.symmetrize, p.rlIter,
                 th[0], th[1]);

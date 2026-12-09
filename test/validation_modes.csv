@@ -1,0 +1,4 @@
+mode,true_core_FWHM_xy_nm,true_core_FWHM_z_nm,bead_blurred_truth_xy_nm,bead_blurred_truth_z_nm,recovered_xy_nm,recovered_z_nm,beads_accepted,notes
+Confocal_1P,250,700,255,702,256,703,55,"60 beads placed; 4 edge, 5 doublets rejected"
+Widefield,280,900,285,902,288,909,54,"Gaussian core + 2% broad haze; many haze noise maxima counted as neighbour"
+Custom (on widefield data),280,900,285,902,289,916,51,"custom FWHM 280/900 entered by hand"

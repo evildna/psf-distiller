@@ -1,13 +1,24 @@
-# PSF Distiller 2P — Fiji/ImageJ plugin for thick two-photon bead Z-stacks
+# PSF Distiller — Fiji/ImageJ plugin for bead Z-stacks (two-photon, confocal, widefield, custom)
 
-Version 0.2.0. Single-file ImageJ 1.x plugin (Java-8 source; compiled and tested against ij-1.54f, headless).
+Version 0.3.0. Single-file ImageJ 1.x plugin (Java-8 source; compiled and tested against ij-1.54f, headless).
 
 Layout: `src/` plugin source, `dist/` prebuilt jar, `macros/` batch macro, `test/` synthetic validation.
 
-New since 0.1.0: a confocal one-photon mode (emission wavelength and pinhole in Airy units) next to two-photon, and a `maxBrightPct` option to keep only dimmer beads (rejects unresolved aggregates).
+New in 0.3.0: **Widefield** mode and a **Custom** mode (you enter the expected lateral and axial FWHM, for STED, light sheet, spinning disk or anything else). The menu entry is now **Plugins › PSF Tools › PSF Distiller**.
+Since 0.2.0: Confocal_1P mode (emission wavelength and pinhole in Airy units), and a `maxBrightPct` option to keep only dimmer beads (rejects unresolved aggregates).
+
+## Modes
+| Mode | Expected FWHM used for box size, merging and "too narrow" rejection |
+|---|---|
+| Two-photon | Zipfel 2003 (excitation λ) |
+| Confocal_1P | Zeiss CLSM limits, interpolated by pinhole (AU) |
+| Widefield | 0.51·λem/NA lateral; 0.88·λem/(n − √(n² − NA²)) axial (λem = Emission_wavelength, or 1.1 × excitation if 0) |
+| Custom | `Custom_FWHM_xy` and `Custom_FWHM_z` that you enter |
+
+The expected FWHM only steers detection and QC; the reported PSF always comes from your beads. Widefield and other non-Gaussian PSFs (haze, side lobes) are measured as the width of the Gaussian-fitted central profile. In batch macros use e.g. `mode=Widefield emission_wavelength=520`.
 
 ## Install
-1. Copy `dist/PSF_Distiller_2P.jar` into `Fiji.app/plugins/` and restart Fiji. Menu entry: **Plugins › PSF Tools › PSF Distiller 2P**.
+1. Copy `dist/PSF_Distiller_2P.jar` into `Fiji.app/plugins/` and restart Fiji. Menu entry: **Plugins › PSF Tools › PSF Distiller**.
 2. Alternative: open the `.java` in Fiji and use **Plugins › Compile and Run…**.
 
 ## Build and test
@@ -88,9 +99,13 @@ RL bead correction (15 iterations) gave lateral FWHMs 6–9 nm (about 2%) below 
 A single PSF over 0–200 µm (no binning) is a blend: 442 nm lateral and 1858 nm axial, while the per-bead median is 1980 nm axial. A single PSF is therefore not representative of any depth in a thick stack, which is why depth binning matters here.
 
 
+## Validation of confocal, widefield and custom modes
+Generator: [make_synthetic_beads.py](test/make_synthetic_beads.py) (384×384×90, 60 × 60 × 150 nm voxels, 100 nm beads, Poisson noise, doublets and edge beads). Results: [validation_modes.csv](test/validation_modes.csv). Recovered widths are within about 1% of the bead-blurred truth. Run with `RunProps` and a properties file (keys are the `Params` field names, e.g. `mode=2`, `emissionNm=520`, `customXYnm=280`).
+
 ## Known limitations
-- The validation above uses synthetic Gaussian PSFs. The batch macro and the Bio-Formats metadata parsing were not tested, because there is no Fiji/Bio-Formats install in the build environment.
+- The validation above uses synthetic PSFs (Gaussian cores; the widefield test adds a broad haze), not real microscope data. The batch macro and the Bio-Formats metadata parsing were not tested, because there is no Fiji/Bio-Formats install in the build environment.
 - Strongly aberrated deep PSFs (side lobes, astigmatism) can produce secondary maxima that cause *neighbour* rejections. If more than 50% of beads are rejected this way, the log suggests raising Merge_radius or Neighbour_fraction.
 - FWHMs come from 1D Gaussian fits to central line profiles. They describe the core of a non-Gaussian PSF, not its tails.
+- In widefield data, noise peaks in the haze are counted as "neighbour" candidates, which triggers a hint; ignore it when the accepted bead count is as expected.
 - Assumes square pixels in xy. Radial symmetrisation is off by default, because deep-tissue 2p PSFs are often asymmetric.
 - In the lateral plot the theory line can render dark instead of blue (a cosmetic ImageJ Plot quirk; the value is correct).
